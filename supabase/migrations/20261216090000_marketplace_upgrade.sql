@@ -1,4 +1,4 @@
-﻿begin;
+begin;
 
 -- Extend roles safely
 alter type public.dm_role add value if not exists 'company_admin';
@@ -17,6 +17,9 @@ alter table public.dm_profiles
 
 -- Expand product category enum for display needs (safe)
 alter type public.dm_category add value if not exists 'meat';
+commit;
+
+begin;
 
 -- Add more products (safe by unique index)
 insert into public.dm_products(name,category) values

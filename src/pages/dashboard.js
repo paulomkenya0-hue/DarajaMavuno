@@ -1,4 +1,5 @@
-﻿import { supabase, supabaseReady, getDemoMode } from '../lib/supabase.js';
+import { renderDocuments, renderPayments, documentReviewButtons, bindVerification, renderAdminMfa } from './portal-verification.js';
+import { supabase, supabaseReady, getDemoMode } from '../lib/supabase.js';
 import { store, loadSession, loadProfile, activeRole, isAdmin, hasRole, signOut } from '../lib/store.js';
 import { escapeHtml, formatTZS, formatNum, formatDate, formatDateTime, CATEGORIES, UNITS, ORDER_STATUSES, PAYMENT_STATUSES, ROLE_LABELS, REVIEW_LABELS } from '../lib/utils.js';
 import { demoStats, demoUsers, demoOrders, demoNotifications, demoProducts, fetchRequests, fetchRequestBoard, fetchRequestMatches, requestOffer, requestStep, fetchCompanyThreads, sendCompanyMessage, submitMarketRequest, fetchMyListings } from '../lib/api.js';
@@ -35,6 +36,8 @@ const TABS_BY_ROLE = {
     { id:'orders', label:'Oda & Mgawanyo' },
     { id:'messages', label:'Ujumbe kwa Kampuni' },
     { id:'notifications', label:'Arifa' },
+    { id:'documents', label:'Nyaraka' },
+    { id:'finance', label:'Malipo ya Oda' },
     { id:'profile', label:'Wasifu' },
   ],
   buyer: [
@@ -44,6 +47,8 @@ const TABS_BY_ROLE = {
     { id:'orders', label:'Oda Zangu' },
     { id:'messages', label:'Ujumbe kwa Kampuni' },
     { id:'notifications', label:'Arifa' },
+    { id:'documents', label:'Nyaraka' },
+    { id:'finance', label:'Malipo ya Oda' },
     { id:'profile', label:'Wasifu' },
   ],
   carrier: [
@@ -51,6 +56,8 @@ const TABS_BY_ROLE = {
     { id:'assignments', label:'Kazi za Usafiri' },
     { id:'vehicle', label:'Chombo' },
     { id:'messages', label:'Ujumbe kwa Kampuni' },
+    { id:'documents', label:'Nyaraka' },
+    { id:'finance', label:'Malipo ya Oda' },
     { id:'profile', label:'Wasifu' },
   ],
 };
@@ -76,10 +83,19 @@ export async function renderDashboard(route, ctx){
   }
 
   // Determine role/tab
-  const role = route.params.get('role') || activeRole() || (getDemoMode() ? 'admin' : 'buyer');
-  const tabs = tabsForRole(role);
-  const tab = route.params.get('tab') || tabs[0].id;
   const demo = getDemoMode() || !supabaseReady;
+  const roles = demo ? ['admin','seller','buyer','carrier'] : store.memberships
+    .filter(item => !['admin','company_admin'].includes(item.role) || item.state === 'approved')
+    .map(item => item.role);
+  const requestedRole = route.params.get('role');
+  const role = roles.includes(requestedRole) ? requestedRole : activeRole() || roles[0] || 'buyer';
+  if (!demo && role === 'admin' && hasRole('admin')) {
+    const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (data?.currentLevel !== 'aal2') return renderAdminMfa(ctx.render);
+  }
+  const tabs = tabsForRole(role);
+  const requestedTab = route.params.get('tab');
+  const tab = tabs.some(item => item.id === requestedTab) ? requestedTab : tabs[0].id;
   const name = store.profile?.display_name || store.user?.email || 'Mtumiaji';
 
   const content = await renderTab(tab, role, { demo, name, route, ctx });
@@ -100,7 +116,7 @@ export async function renderDashboard(route, ctx){
       <div class="dash-side-title">Badili jukumu</div>
       <div style="padding:0 10px;">
         <select class="input" id="roleSwitch" style="min-height:40px; font-size:0.86rem;">
-          ${['admin','seller','buyer','carrier'].map(r=>`<option value="${r}" ${role===r?'selected':''}>${ROLE_LABELS[r]}</option>`).join('')}
+          ${roles.map(r=>`<option value="${r}" ${role===r?'selected':''}>${ROLE_LABELS[r]}</option>`).join('')}
         </select>
         <p style="font-size:0.74rem; color:var(--ink-light); margin-top:8px; line-height:1.6;">${demo?'Onyesho: unaweza kuona dashibodi za majukumu yote.':'Inaonyesha majukumu yaliyoidhinishwa.'}</p>
       </div>
@@ -169,7 +185,8 @@ async function renderTab(tab, role, ctx){
   if(tab === 'orders') return (role==='seller'||role==='buyer'||role==='company_admin') ? renderRequestsAdmin(role, ctx) : renderOrders(role, ctx);
   if(tab === 'transport') return renderTransport(role, ctx);
   if(tab === 'messages') return renderMessages(role, ctx);
-  if(tab === 'finance') return renderFinance(role, ctx);
+  if(tab === 'finance') return renderPayments(role, ctx.demo);
+  if(tab === 'documents') return renderDocuments(role, ctx.demo);
   if(tab === 'audit') return renderAudit(role, ctx);
   // Seller
   if(tab === 'myproducts') return renderMyProducts(role, ctx);
@@ -187,7 +204,7 @@ async function renderTab(tab, role, ctx){
 }
 async function renderOverview(role, ctx){
   const { demo } = ctx;
-  const stats = demo ? demoStats() : await fetchRealStats();
+  const stats = demo ? demoStats() : await fetchRealStats(role);
   const commonHead = `<div class="dash-header"><div><p class="eyebrow">Muhtasari</p><h1>Karibu, ${escapeHtml(ctx.name.split(' ')[0])}</h1><p>${escapeHtml(roleGreeting(role))}</p></div>${demo?'<span class="pill pill-gold">Data ya onyesho</span>':''}</div>`;
 
   if(role==='admin' || role==='company_admin'){
@@ -299,15 +316,17 @@ function renderRegionBars(demo){
     </div>`).join('')}</div>`;
 }
 
-async function fetchRealStats(){
+async function fetchRealStats(role){
   // Best-effort from existing tables; fall back safely.
   const stats = { farmers:0,buyers:0,transporters:0,pending:0,activeOrders:0,completedOrders:0,totalValue:0,revenue:0,outstanding:0 };
   try {
-    const [m, l] = await Promise.all([
+    const [m, l, payments] = await Promise.all([
       supabase.from('dm_memberships').select('role,state'),
       supabase.from('dm_listings').select('state'),
+      role === 'admin' ? supabase.rpc('dm_payment_board') : null,
     ]);
     const members = m.data||[];
+    stats.revenue = (payments?.data || []).reduce((total, row) => total + (row.paid ? Number(row.fee) : 0), 0);
     stats.farmers = members.filter(x=>x.role==='seller' && x.state==='approved').length;
     stats.buyers = members.filter(x=>x.role==='buyer' && x.state==='approved').length;
     stats.transporters = members.filter(x=>x.role==='carrier' && x.state==='approved').length;
@@ -328,7 +347,7 @@ async function renderMembers(role, ctx){
   }
   const totalPending = rows.filter(r=>r.state==='pending').length;
   return `
-    <div class="dash-header"><div><p class="eyebrow">Usimamizi</p><h1>Akaunti na Uthibitisho</h1><p>Thibitisha akaunti. Nyaraka za utambulisho za mnunuzi/msafirishaji ni za faragha (admin pekee kupitia Storage/RPC inayodhibitiwa).</p></div>${demo?'<span class="pill pill-gold">Data ya onyesho</span>':`<span class="pill ${totalPending?'pill-gold':'pill-green'}">${totalPending} zinasubiri</span>`}</div>
+    <div class="dash-header"><div><p class="eyebrow">Usimamizi</p><h1>Akaunti na Uthibitisho</h1><p>Thibitisha akaunti. Nyaraka za utambulisho za mnunuzi, mgavi na msafirishaji ni za faragha (admin pekee kupitia Storage/RPC inayodhibitiwa).</p></div>${demo?'<span class="pill pill-gold">Data ya onyesho</span>':`<span class="pill ${totalPending?'pill-gold':'pill-green'}">${totalPending} zinasubiri</span>`}</div>
     ${!demo?`<div class="notice notice-info" style="margin-bottom:16px;"><strong>Faragha:</strong> Mawasiliano binafsi na nyaraka za uthibitisho haziwezi kuonekana na watumiaji wengine. Mfumo unaruhusu admin pekee kuthibitisha kupitia RPC zenye ukaguzi wa jukumu/MFA.</div>`:''}
     <div class="panel">
       <div class="panel-header"><div><h2>Orodha ya akaunti</h2><p>${rows.length} akaunti</p></div>
@@ -337,7 +356,7 @@ async function renderMembers(role, ctx){
       <div class="panel-body no-pad">
         ${error ? `<div class="empty-state"><div class="empty-icon">⚠️</div><h3>Imeshindikana kupakia</h3><p>${escapeHtml(error.message)}</p></div>` :
         rows.length ? `<div class="table-wrap"><table class="data-table" id="membersTable"><thead><tr><th>Jina</th><th>Jukumu</th><th>Eneo</th><th>Mawasiliano</th><th>Hali</th><th>Hatua</th></tr></thead><tbody>
-          ${rows.map(r=>`<tr data-state="${escapeHtml(r.state)}"><td><div class="list-title">${escapeHtml(r.name)}</div>${r.reason?`<div class="list-meta">Sababu: ${escapeHtml(r.reason)}</div>`:''}</td><td>${escapeHtml(ROLE_LABELS[r.role]||r.role)}</td><td>${escapeHtml(r.region||'-')}</td><td>${escapeHtml(r.phone||'Imehifadhiwa')}</td><td><span class="status-badge status-${escapeHtml(r.state)}">${REVIEW_LABELS[r.state]||r.state}</span></td><td class="table-actions">${(r.state==='pending'||r.state==='returned')?`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start"><button class="btn btn-small btn-primary" data-approve-member="${escapeHtml(r.id)}" data-role="${escapeHtml(r.role)}">Idhinisha</button><div style="display:flex;gap:6px"><input class="input" id="reason-member-${escapeHtml(r.id)}-${escapeHtml(r.role)}" placeholder="Sababu (ikirudishwa)" style="min-height:36px;padding:6px 8px;max-width:220px"><button class="btn btn-small btn-ghost" data-reject-member="${escapeHtml(r.id)}" data-role="${escapeHtml(r.role)}">Rudisha</button></div></div>`:`<span class="list-meta">-</span>`}</td></tr>`).join('')}
+          ${rows.map(r=>`<tr data-state="${escapeHtml(r.state)}"><td><div class="list-title">${escapeHtml(r.name)}</div>${r.reason?`<div class="list-meta">Sababu: ${escapeHtml(r.reason)}</div>`:''}</td><td>${escapeHtml(ROLE_LABELS[r.role]||r.role)}</td><td>${escapeHtml(r.region||'-')}</td><td>${escapeHtml(r.phone||'Imehifadhiwa')}</td><td><span class="status-badge status-${escapeHtml(r.state)}">${REVIEW_LABELS[r.state]||r.state}</span></td><td class="table-actions">${(r.state==='pending'||r.state==='returned')?`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start"><button class="btn btn-small btn-primary" data-approve-member="${escapeHtml(r.id)}" data-role="${escapeHtml(r.role)}" data-expected="${escapeHtml(r.state)}">Idhinisha</button>${demo ? '' : documentReviewButtons(r.id, r.role)}<div style="display:flex;gap:6px"><input class="input" id="reason-member-${escapeHtml(r.id)}-${escapeHtml(r.role)}" placeholder="Sababu (ikirudishwa)" style="min-height:36px;padding:6px 8px;max-width:220px"><button class="btn btn-small btn-ghost" data-reject-member="${escapeHtml(r.id)}" data-role="${escapeHtml(r.role)}">Rudisha</button></div></div>`:`<span class="list-meta">-</span>`}</td></tr>`).join('')}
         </tbody></table></div>` : `<div class="empty-state"><div class="empty-icon">👥</div><h3>Hakuna akaunti</h3><p>Akaunti mpya zitaonekana hapa.</p></div>`}
       </div>
     </div>`;
@@ -414,7 +433,7 @@ function renderRequestCard(r, role, demo){
   const lines = r.lines||[];
   const goods = Number(r.goods_tzs||lines.reduce((s,l)=>s + (Number(l.quantity||0)*Number(l.price||0)),0));
   const carrierTzs = Number(r.carrier_tzs||0);
-  const commissionBps = Number(r.commission_bps||500);
+  const commissionBps = Number(r.commission_bps??500);
   const commission = Math.round(goods * commissionBps/10000);
   const total = goods + carrierTzs;
   return `
@@ -519,29 +538,6 @@ async function renderMessages(role, ctx){
           </div>`).join(''):`<div class="empty-state"><div class="empty-icon">💬</div><h3>Hakuna ujumbe</h3><p>Ujumbe kuhusu oda na uratibu utaonekana hapa.</p></div>`}
       </div>
     </div>`;
-}
-
-async function renderFinance(role, ctx){
-  const { demo } = ctx;
-  const s = demo ? demoStats() : { totalValue:0,revenue:0,outstanding:0 };
-  const orders = demo ? demoOrders() : [];
-  return `
-    <div class="dash-header"><div><p class="eyebrow">Fedha</p><h1>Fedha na Malipo</h1><p>Muhtasari wa miamala, kamisheni na malipo. Mfumo wa malipo halisi uko sandbox/unasubiri uwezeshaji.</p></div>${demo?'<span class="pill pill-gold">Data ya onyesho</span>':''}</div>
-    <div class="stat-cards">
-      ${statCard('Thamani ya miamala', formatTZS(s.totalValue||0), 'Jumla')}
-      ${statCard('Kamisheni ya kampuni', formatTZS(s.revenue||0), 'Mapato', true)}
-      ${statCard('Inayosubiri', formatTZS(s.outstanding||0), 'Malipo/miamala')}
-      ${statCard('Kiwango cha kamisheni', '5%', 'Inaweza kubadilishwa')}
-    </div>
-    <div class="panel">
-      <div class="panel-header"><div><h2>Miamala</h2><p>Rekodi za oda na mgawanyo wa fedha</p></div></div>
-      <div class="panel-body no-pad">
-        ${orders.length?`<div class="table-wrap"><table class="data-table"><thead><tr><th>Oda</th><th>Jumla</th><th>Kamisheni</th><th>Muuzaji</th><th>Usafiri</th><th>Malipo</th></tr></thead><tbody>
-          ${orders.map(o=>`<tr><td>${escapeHtml(o.id)}</td><td>${formatTZS(o.total)}</td><td>${formatTZS(o.commission)}</td><td>${formatTZS(o.farmerPay)}</td><td>${formatTZS(o.transportPay)}</td><td><span class="status-badge status-${escapeHtml(o.payment)}">${PAYMENT_STATUSES[o.payment]||o.payment}</span></td></tr>`).join('')}
-        </tbody></table></div>`:`<div class="empty-state"><div class="empty-icon">💰</div><h3>Hakuna rekodi za fedha</h3><p>Rekodi zitaonekana baada ya oda na malipo kurekodiwa.</p></div>`}
-      </div>
-    </div>
-    <div class="notice notice-warn"><strong>Tahadhari:</strong> Mfumo huu haujaanzisha malipo halisi. Muunganisho wa malipo (mf. simu/pesa) lazima uwe sandbox na uidhinishwe kabla ya matumizi halisi.</div>`;
 }
 
 async function renderSettings(role, ctx){
@@ -757,12 +753,13 @@ async function renderProfile(role, ctx){
         <div class="list-row"><div><div class="list-title">Barua pepe</div><div class="list-meta">${escapeHtml(user.email||'-')}</div></div></div>
         <div class="list-row"><div><div class="list-title">Jukumu</div><div class="list-meta">${escapeHtml(ROLE_LABELS[role]||role)}</div></div></div>
         <div class="list-row"><div><div class="list-title">Hali</div><div class="list-meta">${store.user ? 'Imeingia' : 'Hali ya onyesho'}</div></div></div>
-        <div class="notice notice-info" style="margin-top:14px;">Nyaraka za utambulisho (picha ya pasipoti, kitambulisho, usajili wa biashara) zinapaswa kupakiwa kwenye sehemu salama ya mfumo. Sehemu hii itahifadhi nyaraka kwenye Storage ya kibinafsi baada ya migration ya storage kuwezeshwa.</div>
+        <div class="notice notice-info" style="margin-top:14px;">Fungua sehemu ya Nyaraka kupakia picha na vitambulisho vinavyohitajika kwa jukumu lako.</div>
       </div></div>
     </div>`;
 }
 function bindTabActions(tab, role, ctx){
   const { demo, route } = ctx;
+  bindVerification(demo, role, ctx.render);
   // jump buttons
   document.querySelectorAll('[data-tab-jump]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
@@ -798,7 +795,7 @@ function bindTabActions(tab, role, ctx){
     btn.addEventListener('click', async ()=>{
       if(demo) return alertDemo();
       btn.disabled=true;
-      const { error } = await supabase.rpc('dm_review_item', { p_entity:'membership', p_id: btn.dataset.approveMember, p_role: btn.dataset.role, p_expected:'pending', p_next:'approved', p_reason:null });
+      const { error } = await supabase.rpc('dm_review_item', { p_entity:'membership', p_id: btn.dataset.approveMember, p_role: btn.dataset.role, p_expected:btn.dataset.expected, p_next:'approved', p_reason:null });
       if(error) { alert(error.message); btn.disabled=false; } else { ctx.render(); }
     });
   });

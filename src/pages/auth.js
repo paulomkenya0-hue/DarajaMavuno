@@ -1,6 +1,7 @@
-﻿import { supabase, supabaseReady } from '../lib/supabase.js';
-import { store, loadSession, loadProfile } from '../lib/store.js';
+import { supabase, supabaseReady } from '../lib/supabase.js';
+import { loadSession } from '../lib/store.js';
 import { escapeHtml } from '../lib/utils.js';
+import { bindRegistrationLocation } from '../lib/registration-location.js';
 
 export async function renderAuth(route, ctx){
   const mode = route.path === '/jisajili' ? 'register' : 'login';
@@ -46,10 +47,10 @@ export async function renderAuth(route, ctx){
           <h1>Fungua akaunti</h1>
           <p class="auth-lead">Jaza taarifa chache kuanza. Akaunti yako itathibitishwa na kampuni.</p>
           <div id="authMsg"></div>
-          <form id="registerForm" novalidate>
+          <form id="registerForm">
             <div class="form-group">
               <label for="regName">Jina kamili / Jina la biashara</label>
-              <input class="input" id="regName" name="name" required placeholder="Mf. Asha Juma / Asha Agro">
+              <input class="input" id="regName" name="name" required maxlength="100" placeholder="Mf. Asha Juma / Asha Agro">
             </div>
             <div class="form-group">
               <label for="regEmail">Barua pepe</label>
@@ -57,7 +58,7 @@ export async function renderAuth(route, ctx){
             </div>
             <div class="form-group">
               <label for="regPhone">Namba ya simu</label>
-              <input class="input" id="regPhone" name="phone" type="tel" autocomplete="tel" placeholder="+255 7XX XXX XXX">
+              <input class="input" id="regPhone" name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="+255 7XX XXX XXX">
               <span class="form-hint">Itatumika na kampuni kwa uratibu. Haitaonyeshwa hadharani.</span>
             </div>
             <div class="form-group">
@@ -67,6 +68,26 @@ export async function renderAuth(route, ctx){
                 <option value="buyer" ${presetRole==='buyer'?'selected':''}>Mnunuzi</option>
                 <option value="carrier" ${presetRole==='carrier'?'selected':''}>Msafirishaji</option>
               </select>
+            </div>
+            <div class="form-group">
+              <label for="regRegion">Mkoa</label>
+              <select class="input" id="regRegion" name="region" required></select>
+            </div>
+            <div class="form-group">
+              <label for="regDistrict">Wilaya</label>
+              <select class="input" id="regDistrict" name="district" required></select>
+            </div>
+            <div class="form-group">
+              <label for="regCouncil">Halmashauri</label>
+              <select class="input" id="regCouncil" name="council" required></select>
+            </div>
+            <div class="form-group">
+              <label for="regWard">Kata / Shehia</label>
+              <select class="input" id="regWard" name="ward" required></select>
+            </div>
+            <div class="form-group">
+              <label for="regVillage">Kijiji / Mtaa</label>
+              <input class="input" id="regVillage" name="village" required maxlength="100" placeholder="Andika jina la kijiji au mtaa">
             </div>
             <div class="form-group">
               <label for="regPassword">Nenosiri</label>
@@ -102,7 +123,11 @@ export async function renderAuth(route, ctx){
       location.hash = '#/dashibodi';
     });
 
-    document.getElementById('registerForm')?.addEventListener('submit', async (e)=>{
+    const registerForm = document.getElementById('registerForm');
+    if (!registerForm) return;
+    const readLocation = bindRegistrationLocation(registerForm);
+
+    registerForm.addEventListener('submit', async (e)=>{
       e.preventDefault();
       if(!supabaseReady) return showMsg('Mfumo wa Supabase haujaunganishwa. Angalia .env.local.');
       const name = document.getElementById('regName').value.trim();
@@ -111,6 +136,11 @@ export async function renderAuth(route, ctx){
       const role = document.getElementById('regRole').value;
       const password = document.getElementById('regPassword').value;
       const password2 = document.getElementById('regPassword2').value;
+      const registrationLocation = readLocation();
+      if (!name) return showMsg('Andika jina lako au jina la biashara.');
+      if (Object.values(registrationLocation).some(value => !value)) {
+        return showMsg('Jaza taarifa zote za eneo lako.');
+      }
       if(password.length < 8) return showMsg('Nenosiri lazima liwe na angalau herufi 8.');
       if(password !== password2) return showMsg('Nenosiri hazifanani.');
       const btn = document.getElementById('regBtn');
@@ -118,22 +148,11 @@ export async function renderAuth(route, ctx){
 
       const { data, error } = await supabase.auth.signUp({
         email, password,
-        options: { data: { display_name: name, phone, requested_role: role } }
+        options: { data: { display_name: name, phone, requested_role: role, registration_location: registrationLocation } }
       });
       if(error){ showMsg(mapAuthError(error.message)); btn.disabled=false; btn.textContent='Jisajili'; return; }
 
-      // If session exists (email confirmation disabled), create profile + membership request
       if(data?.session){
-        store.user = data.session.user;
-        try {
-          await supabase.from('dm_profiles').upsert({ id: data.user.id, display_name: name, phone: phone || null }, { onConflict: 'id' });
-        } catch(e) { /* profile may be created by trigger or RLS may block; ignore */ }
-        try {
-          await supabase.rpc('dm_register', { p_name: name, p_role: role });
-        } catch(e) {
-          // fallback: direct insert if RPC signature differs/blocks role
-          await supabase.from('dm_memberships').upsert({ user_id: data.user.id, role, state: 'pending' }, { onConflict: 'user_id,role' }).then(()=>{});
-        }
         await loadSession();
         location.hash = '#/dashibodi';
         return;

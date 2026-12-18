@@ -64,3 +64,13 @@ This app uses hash routing (`#/soko`, `#/dashibodi`) so no special server rewrit
 - Apply additive migrations only.
 - Backup database before production changes.
 - Use staging environment before government/investor demo deployment.
+
+## DarajaMavuno kwenye GitHub Pages
+
+Kwenye repo ambayo GitHub Pages inapatikana, chagua **Settings → Pages →
+Source → GitHub Actions**, kisha **Actions → DarajaMavuno Pages → Run workflow**.
+Build hutumia njia za faili zinazofanya kazi kwenye URL yenye jina la repo.
+Kwa onyesho pekee unaweza kuacha variables za Supabase wazi. Kwa kipindi cha
+majaribio kilichounganishwa, weka repository variables
+`VITE_SUPABASE_URL` na `VITE_SUPABASE_PUBLISHABLE_KEY`.
+GitHub Pages kwenye repo binafsi huhitaji mpango unaoruhusu kipengele hicho.

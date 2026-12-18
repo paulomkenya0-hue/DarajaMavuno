@@ -46,3 +46,40 @@ Tumia `supabase/storage_setup.sql` kama mwongozo. Tengeneza buckets PRIVATE:
 - Usifute migrations zilizopo.
 - Hakikisha `service_role` haipo frontend.
 - Baada ya migration, jaribu RLS kwa role tofauti (seller/buyer/carrier/admin).
+
+## Maeneo kwenye fomu ya usajili
+
+Kwa Supabase iliyokwisha kuandaliwa, endesha migration mpya
+`supabase/migrations/20261218090000_registration_locations.sql`
+kwenye SQL Editor kabla ya kutumia toleo hili kwa usajili halisi.
+Migration inahitaji jedwali za msingi na data ya NBS kutoka
+`20261127090000_admin_foundation.sql` na `20261127090100_nbs_locations.sql`.
+
+Fomu ina Mkoa → Wilaya → Halmashauri → Kata/Shehia. Mtumiaji
+anaandika jina la Kijiji/Mtaa. Supabase huhakiki mfuatano wa eneo na
+kuhifadhi wasifu na ombi la uanachama ndani ya usajili wa akaunti.
+Mpangilio wa uthibitisho wa barua pepe unaendelea kusimamiwa kwenye Supabase Auth.
+
+## Nyaraka na malipo ya oda
+
+Tumia Supabase SQL Editor kuendesha migration ya
+`20261218091000_documents_and_payments.sql` baada ya migrations za msingi,
+eneo na mchakato wa oda (`20261216091000_reference_workflows_reconcile.sql`).
+Kwa Supabase mpya tumia faili zilizopo kwenye `supabase/migrations` kwa mpangilio.
+Toleo hili linaweka aina za enum zilizoongezwa kwenye transaction iliyokamilika
+kabla ya kutumia aina hizo kuingiza bidhaa.
+
+- Mnunuzi, mgavi na msafirishaji wanafungua **Nyaraka** baada ya kuingia.
+  Wanapakia picha ya pasipoti, nyaraka za biashara na NIDA. Msafirishaji
+  huongeza leseni ya udereva. Admin hufungua faili kwenye **Uthibitisho**
+  na kuidhinisha akaunti baada ya kuhakiki.
+- Mnunuzi aliyekubali ofa yenye stock iliyotengwa anawasilisha rejea kwenye
+  **Malipo ya Oda**. Admin mwenye MFA huangalia rejea na kuthibitisha malipo
+  kwenye **Fedha (Majaribio)**. Mgavi na msafirishaji huona hali ya malipo
+  baada ya idhini. Mfumo huzuia hatua ya kuchukua mzigo kabla ya idhini.
+- Bei ya ofa ndiyo msingi wa hesabu. Mnunuzi hulipa thamani ya bidhaa pamoja
+  na usafiri. Kampuni hukata kamisheni kutoka thamani ya bidhaa kwa asilimia
+  iliyowekwa kwenye ofa. Toleo hili linarekodi malipo yanayohakikiwa kwa mkono.
+- Kwa uwasilishaji chagua **Onyesho → Dashibodi → Mnunuzi → Malipo ya Oda**,
+  wasilisha DEMO-001, kisha badili jukumu kuwa **Admin** na uidhinishe kwenye
+  **Fedha (Majaribio)**. Jaribu sehemu ya Nyaraka kwa faili la mfano.
